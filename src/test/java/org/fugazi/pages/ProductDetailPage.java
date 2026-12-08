@@ -6,6 +6,7 @@ import io.qameta.allure.Step;
 
 import org.fugazi.pages.components.HeaderComponent;
 import org.openqa.selenium.By;
+import org.openqa.selenium.TimeoutException;
 import org.openqa.selenium.WebDriver;
 
 /**
@@ -152,6 +153,34 @@ public class ProductDetailPage extends BasePage {
         log.info("Clicking add to cart button");
         scrollToElement(ADD_TO_CART_BUTTON);
         click(ADD_TO_CART_BUTTON);
+        // The app handles add-to-cart with an async request: clicking only queues it.
+        // Navigating to /cart before that request completes loses the item, so wait for
+        // the confirmation here instead of relying on the caller.
+        waitForAddToCartConfirmation();
+    }
+
+    /**
+     * Wait until the add-to-cart action has produced an observable result.
+     * Accepts any of: a success message, a URL change, or an updated cart badge.
+     * Falls back silently after the timeout so callers that do not need strict
+     * confirmation (e.g. tests asserting the button itself) keep working.
+     */
+    private void waitForAddToCartConfirmation() {
+        var cartBadgeBefore = header.getCartItemCount();
+        var urlBefore = getCurrentUrl();
+        try {
+            wait.until(driver -> {
+                if (!Objects.equals(Objects.requireNonNull(driver.getCurrentUrl()), urlBefore)) {
+                    return true;
+                }
+                if (isDisplayed(SUCCESS_MESSAGE)) {
+                    return true;
+                }
+                return header.getCartItemCount() > cartBadgeBefore;
+            });
+        } catch (TimeoutException e) {
+            log.warn("Add to cart confirmation not observed within timeout; continuing");
+        }
     }
 
     /**
@@ -161,23 +190,12 @@ public class ProductDetailPage extends BasePage {
     @Step("Click add to cart and wait for confirmation")
     public void clickAddToCartAndWait() {
         log.info("Clicking add to cart button and waiting for confirmation");
-        var currentUrl = getCurrentUrl();
         scrollToElement(ADD_TO_CART_BUTTON);
         click(ADD_TO_CART_BUTTON);
 
-        // Wait for any of: success message, URL change, or button state change
-        wait.until(driver -> {
-            // Check if URL changed (redirect to log in or cart)
-            if (!Objects.requireNonNull(driver.getCurrentUrl()).equals(currentUrl)) {
-                return true;
-            }
-            // Check if success message appeared
-            if (isDisplayed(SUCCESS_MESSAGE)) {
-                return true;
-            }
-            // Check if button is still clickable (action completed)
-            return isDisplayed(ADD_TO_CART_BUTTON);
-        });
+        // Wait for a real signal: success message, URL change, or cart badge update.
+        // "The button is still displayed" is not a signal — it is true immediately.
+        waitForAddToCartConfirmation();
 
         log.info("Add to cart action completed");
     }

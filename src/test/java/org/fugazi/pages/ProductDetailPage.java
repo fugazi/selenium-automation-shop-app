@@ -161,7 +161,8 @@ public class ProductDetailPage extends BasePage {
 
     /**
      * Wait until the add-to-cart action has produced an observable result.
-     * Accepts any of: a success message, a URL change, or an updated cart badge.
+     * Accepts any of: a success message, a URL change (the app pushes /cart straight away
+     * for a signed-in user), or a cart badge increment.
      * Falls back silently after the timeout so callers that do not need strict
      * confirmation (e.g. tests asserting the button itself) keep working.
      */

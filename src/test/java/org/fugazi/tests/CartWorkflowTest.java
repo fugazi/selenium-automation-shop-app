@@ -73,7 +73,11 @@ class CartWorkflowTest extends BaseTest {
     }
 
     private void navigateToCart() {
-        productDetailPage().goToCart();
+        // A signed-in user is already pushed to /cart by the add-to-cart action; clicking the
+        // header button again can race that navigation. Only click when we are not there yet.
+        if (!driver.getCurrentUrl().contains("/cart")) {
+            productDetailPage().goToCart();
+        }
         wait.until(ExpectedConditions.urlContains("/cart"));
         try {
             wait.until(ExpectedConditions.invisibilityOfElementLocated(

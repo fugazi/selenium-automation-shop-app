@@ -22,11 +22,14 @@ public class HeaderComponent extends BasePage {
     private static final By PRODUCTS_SEARCH_INPUT = By.cssSelector("[data-testid='search-products-input']");
 
     // Cart
+    // The header renders <a data-testid="cart-button" aria-label="Shopping cart with N items">.
+    // It only exists when there is an authenticated session — without one the app has no
+    // cart entry point at all, so tests must never treat a missing icon as "navigate anyway".
     private static final By CART_ICON = By.cssSelector(
-            "a[href='/cart'], a[href*='/cart'], [data-testid='cart-icon'], button[aria-label*='cart']");
-    // Counter varies by page; keep it flexible
+            "[data-testid='cart-button'], a[href='/cart'], a[href*='/cart'], [data-testid='cart-icon']");
+    // The item count lives inside the cart button's aria-label, not in a separate badge element.
     private static final By CART_COUNTER = By.cssSelector(
-            "[data-testid='cart-count'], [data-testid='cart-counter'], .cart-count");
+            "[data-testid='cart-count'], [data-testid='cart-counter'], .cart-count, [data-testid='cart-button']");
 
     private static final By NAV_LINKS = By.cssSelector("nav a, header a");
     private static final By HEADER_CONTAINER = By.cssSelector("header[data-testid='header'], header");
@@ -189,20 +192,18 @@ public class HeaderComponent extends BasePage {
     @Step("Click on cart icon")
     public void clickCart() {
         log.info("Clicking on cart icon");
+        // The cart entry point only renders for an authenticated session. Falling back to
+        // driver.get("/cart") without one silently lands on /login and the failure surfaces
+        // much later as a confusing URL timeout, so fail here with the real cause.
+        if (!isElementPresent(CART_ICON)) {
+            throw new IllegalStateException(
+                "Cart icon not found in header. The app only renders it for a signed-in user, "
+                    + "so the test session is not authenticated. Current URL: " + driver.getCurrentUrl());
+        }
         try {
-            if (isElementPresent(CART_ICON)) {
-                var cartElement = driver.findElement(CART_ICON);
-                try {
-                    cartElement.click();
-                } catch (StaleElementReferenceException e) {
-                    log.debug("Cart element was stale, retrying");
-                    driver.get(getBaseUrl() + "/cart");
-                }
-            } else {
-                driver.get(getBaseUrl() + "/cart");
-            }
-        } catch (Exception e) {
-            log.debug("Error clicking cart icon, navigating directly: {}", e.getMessage());
+            driver.findElement(CART_ICON).click();
+        } catch (StaleElementReferenceException e) {
+            log.debug("Cart element was stale, retrying");
             driver.get(getBaseUrl() + "/cart");
         }
         waitForPageLoad();
@@ -229,6 +230,13 @@ public class HeaderComponent extends BasePage {
         try {
             if (isDisplayed(CART_COUNTER)) {
                 var countText = getText(CART_COUNTER).trim();
+                // Fall back to the aria-label, e.g. "Shopping cart with 3 items"
+                if (!countText.matches(".*\\d.*")) {
+                    var aria = driver.findElement(CART_COUNTER).getAttribute("aria-label");
+                    if (aria != null) {
+                        countText = aria;
+                    }
+                }
                 log.debug("Cart counter text: {}", countText);
 
                 if (countText.isEmpty()) {

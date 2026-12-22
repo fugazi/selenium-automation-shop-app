@@ -1,12 +1,19 @@
 package org.fugazi.pages;
 
+import java.time.Duration;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.qameta.allure.Step;
 
 import org.fugazi.pages.components.FooterComponent;
 import org.fugazi.pages.components.HeaderComponent;
 import org.openqa.selenium.By;
+import org.openqa.selenium.JavascriptExecutor;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.WebElement;
 
@@ -99,15 +106,8 @@ public class HomePage extends BasePage {
      */
     @Step("Get featured products count")
     public int getFeaturedProductsCount() {
-        // First scroll to featured section to trigger animations
-        if (isElementPresent(FEATURED_SECTION)) {
-            scrollToElement(FEATURED_SECTION);
-            // Wait for animations to complete instead of Thread.sleep
-            waitForAnimationsToComplete();
-        }
-
-        var count = getElementCount(FEATURED_PRODUCTS);
-        log.info("Found {} featured products", count);
+        var count = getPurchasableFeaturedProducts().size();
+        log.info("Found {} purchasable featured products", count);
         return count;
     }
 
@@ -139,72 +139,142 @@ public class HomePage extends BasePage {
     @Step("Click on first product")
     public void clickFirstProduct() {
         log.info("Clicking on first product");
-        var products = getFeaturedProducts();
-        if (!products.isEmpty()) {
-            var firstProduct = products.getFirst();
-            var currentUrl = getCurrentUrl();
-            scrollToElement(FEATURED_PRODUCTS);
-
-            // Try multiple approaches to click
-            try {
-                // First try: click on the image link using JavaScript
-                var imageLink = firstProduct.findElement(PRODUCT_IMAGE_LINK);
-                executeScript("arguments[0].click();", imageLink);
-            } catch (Exception e1) {
-                try {
-                    // Second try: click on title link
-                    var titleLink = firstProduct.findElement(PRODUCT_TITLE_LINK);
-                    executeScript("arguments[0].click();", titleLink);
-                } catch (Exception e2) {
-                    // Final fallback: click the product card
-                    executeScript("arguments[0].click();", firstProduct);
-                }
-            }
-            waitForPageLoad();
-
-            // Wait for URL to change (navigation to product detail)
-            waitForUrlChange(currentUrl);
-        }
+        clickPurchasableProduct(0);
     }
 
     /**
-     * Click on a product by index (0-based) to navigate to product detail page.
+     * Click on the featured product at the given index (0-based) of the purchasable products.
+     * Products whose add-to-cart button is disabled (out of stock) are skipped, because
+     * tests that click a product expect it to be buyable. If every product is out of stock,
+     * falls back to the raw featured list so callers can still assert the disabled state.
      *
-     * @param index the index of the product to click
+     * @param index index among in-stock featured products
      */
     @Step("Click on product at index: {index}")
     public void clickProductByIndex(int index) {
         log.info("Clicking on product at index: {}", index);
+        clickPurchasableProduct(index);
+    }
+
+    private void clickPurchasableProduct(int index) {
+        if (index < 0) {
+            throw new IndexOutOfBoundsException("Product index " + index + " is out of bounds");
+        }
         var products = getFeaturedProducts();
-        if (index >= 0 && index < products.size()) {
-            var product = products.get(index);
-            var currentUrl = getCurrentUrl();
-            scrollToElement(FEATURED_PRODUCTS);
+        if (products.isEmpty()) {
+            log.warn("No featured products found to click");
+            return;
+        }
 
-            // Try multiple approaches to click (same as clickFirstProduct)
-            try {
-                // First try: click on the image link using JavaScript
-                var imageLink = product.findElement(PRODUCT_IMAGE_LINK);
-                executeScript("arguments[0].click();", imageLink);
-            } catch (Exception e1) {
-                log.debug("JS click on image link failed: {}", e1.getMessage());
-                try {
-                    // Second try: click on title link
-                    var titleLink = product.findElement(PRODUCT_TITLE_LINK);
-                    executeScript("arguments[0].click();", titleLink);
-                } catch (Exception e2) {
-                    log.debug("JS click on title link failed: {}", e2.getMessage());
-                    // Final fallback: click the product card
-                    executeScript("arguments[0].click();", product);
-                }
-            }
-            waitForPageLoad();
+        var candidates = getPurchasableFeaturedProducts();
+        if (candidates.size() > index) {
+            clickProductElement(candidates.get(index));
+            return;
+        }
 
-            // Wait for URL to change (navigation to product detail)
-            waitForUrlChange(currentUrl);
-        } else {
+        // Fallback: all featured products may be out of stock — click the raw list item
+        log.warn("Only {} purchasable products found; falling back to raw featured list at index {}",
+                candidates.size(), index);
+        if (index >= products.size()) {
             throw new IndexOutOfBoundsException(
                     "Product index " + index + " is out of bounds. Total products: " + products.size());
+        }
+        clickProductElement(products.get(index));
+    }
+
+    private void clickProductElement(WebElement product) {
+        var currentUrl = getCurrentUrl();
+        scrollToElement(FEATURED_PRODUCTS);
+        // Try multiple approaches to click
+        try {
+            var imageLink = product.findElement(PRODUCT_IMAGE_LINK);
+            executeScript("arguments[0].click();", imageLink);
+        } catch (Exception e1) {
+            try {
+                var titleLink = product.findElement(PRODUCT_TITLE_LINK);
+                executeScript("arguments[0].click();", titleLink);
+            } catch (Exception e2) {
+                executeScript("arguments[0].click();", product);
+            }
+        }
+        waitForPageLoad();
+        waitForUrlChange(currentUrl);
+    }
+
+    /**
+     * Get the featured products that are purchasable (add-to-cart button enabled on detail page).
+     * Falls back to the full featured list when none is purchasable.
+     */
+    @Step("Get purchasable featured products")
+    public List<WebElement> getPurchasableFeaturedProducts() {
+        var all = getFeaturedProducts();
+        if (all.isEmpty()) {
+            return all;
+        }
+        var purchasable = all.stream()
+                .filter(this::isProductPurchasable)
+                .toList();
+        if (purchasable.isEmpty()) {
+            log.warn("All {} featured products appear out of stock — falling back to full list", all.size());
+            return all;
+        }
+        return purchasable;
+    }
+
+    private boolean isProductPurchasable(WebElement product) {
+        var productId = getProductId(product);
+        return productId == null || !getOutOfStockProductIds().contains(productId);
+    }
+
+    private static String getProductId(WebElement product) {
+        var testId = product.getAttribute("data-testid");
+        if (testId != null && testId.startsWith("product-card-")) {
+            return testId.substring("product-card-".length());
+        }
+        return null;
+    }
+
+    private Set<String> cachedOutOfStockIds;
+
+    /**
+     * Fetch the out-of-stock product ids from the site's own product API (same-origin fetch).
+     * Falls back to an empty set if the API is unavailable, so the caller keeps the raw list.
+     */
+    private Set<String> getOutOfStockProductIds() {
+        if (cachedOutOfStockIds != null) {
+            return cachedOutOfStockIds;
+        }
+        try {
+            var js = (JavascriptExecutor) driver;
+            var script = """
+                    var done = arguments[arguments.length - 1];
+                    fetch('/api/products').then(function(r) { return r.json(); })
+                      .then(function(d) {
+                        var list = Array.isArray(d) ? d : (d.products || d.data || []);
+                        var ids = list.filter(function(p) { return Number(p.stock) === 0; })
+                                      .map(function(p) { return String(p.id); });
+                        done(JSON.stringify(ids));
+                      })
+                      .catch(function() { done('[]'); });
+                    """;
+            driver.manage().timeouts().scriptTimeout(Duration.ofSeconds(10));
+            var result = js.executeAsyncScript(script);
+            var parsed = new HashSet<String>();
+            if (result instanceof String str && !str.isBlank()) {
+                try {
+                    var ids = new ObjectMapper().readValue(str, new TypeReference<List<String>>() {});
+                    parsed.addAll(ids);
+                } catch (Exception ex) {
+                    log.debug("Could not parse out-of-stock ids: {}", str);
+                }
+            }
+            cachedOutOfStockIds = parsed;
+            log.debug("Out-of-stock product ids from API: {}", cachedOutOfStockIds);
+            return cachedOutOfStockIds;
+        } catch (Exception e) {
+            log.debug("Could not fetch product stock from API: {}", e.getMessage());
+            cachedOutOfStockIds = Set.of();
+            return cachedOutOfStockIds;
         }
     }
 
